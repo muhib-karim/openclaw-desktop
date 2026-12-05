@@ -1,6 +1,20 @@
 <p align="center">
-  <img src="docs/banner.svg" alt="OpenClaw Desktop banner" width="100%">
+  <img src="docs/assets/brand/banner.png" alt="OpenClaw Desktop banner" width="100%">
 </p>
+
+<!-- vet-brand-kit:start -->
+<p align="center">
+  <img src="docs/assets/brand/logo.svg" alt="OpenClaw Desktop logo" width="60" height="60">
+</p>
+
+<p align="center">
+  <a href="https://muhib-karim.github.io/openclaw-desktop/"><img src="docs/assets/brand/btn-site.svg" alt="Live Homepage"></a>
+  <a href="#architecture"><img src="docs/assets/brand/btn-quickstart.svg" alt="Quickstart"></a>
+  <a href="#architecture"><img src="docs/assets/brand/btn-architecture.svg" alt="Architecture"></a>
+  <a href="SECURITY.md"><img src="docs/assets/brand/btn-security.svg" alt="Security"></a>
+</p>
+<!-- vet-brand-kit:end -->
+
 
 <p align="center">
   <strong>Desktop control panel for the <a href="https://github.com/openclaw/openclaw">OpenClaw</a> AI gateway</strong>
@@ -12,6 +26,13 @@
 </p>
 
 ---
+
+
+<!-- vet-poster:start -->
+<p align="center">
+  <img src="docs/assets/brand/poster.png" alt="OpenClaw Desktop architecture overview" width="100%">
+</p>
+<!-- vet-poster:end -->
 
 ## What it is
 

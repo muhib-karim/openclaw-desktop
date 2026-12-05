@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenClaw Desktop | muhib-karim</title>
+  <meta name="description" content="Cross-platform Tauri 2 + Rust + React desktop shell for OpenClaw: CLI setup, local gateway supervisor, logs, and tray.">
+  <meta property="og:title" content="OpenClaw Desktop">
+  <meta property="og:description" content="Cross-platform Tauri 2 + Rust + React desktop shell for OpenClaw: CLI setup, local gateway supervisor, logs, and tray.">
+  <meta property="og:image" content="https://muhib-karim.github.io/openclaw-desktop/assets/brand/banner.png">
+  <link rel="icon" type="image/svg+xml" href="./assets/brand/logo.svg">
+  <style>
+    :root {
+      --bg: #F6F4EE;
+      --surface: #EAE5DA;
+      --ink: #15181C;
+      --muted: #4B5563;
+      --accent: #0F766E;
+      --accent2: #4338CA;
+      --btn-fg: #FFFFFF;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Noto Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
+      font-weight: 400;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.6;
+    }
+    .bar { height: 6px; background: var(--accent); width: 100%; }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 32px 24px 72px; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 48px; }
+    .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; color: var(--ink); }
+    .brand img { width: 40px; height: 40px; border-radius: 6px; }
+    .brand strong { font-size: 20px; font-weight: 700; }
+    .nav { display: flex; gap: 12px; flex-wrap: wrap; }
+    .btn {
+      display: inline-block;
+      padding: 10px 16px;
+      border-radius: 4px;
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 14px;
+      font-weight: 700;
+      text-decoration: none;
+    }
+    .btn-primary { background: var(--accent); color: var(--btn-fg); }
+    .hero h1 { font-size: 40px; line-height: 1.15; margin: 0 0 16px; font-weight: 700; }
+    .hero p { font-size: 20px; color: var(--muted); max-width: 760px; margin: 0 0 28px; }
+    .actions { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 36px; }
+    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 44px; }
+    .metric { background: var(--surface); border-radius: 6px; padding: 18px 20px; }
+    .metric strong { display: block; font-size: 20px; font-weight: 700; color: var(--ink); }
+    .metric span { display: block; font-size: 14px; color: var(--muted); margin-top: 4px; }
+    .cmd-panel { background: var(--surface); border-radius: 8px; padding: 24px; margin-bottom: 44px; }
+    .cmd-panel h2 { margin: 0 0 12px; font-size: 20px; font-weight: 700; }
+    .cmd-box { background: #15181C; color: #F6F4EE; border-radius: 6px; padding: 14px 16px; font-size: 15px; overflow-x: auto; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px; margin-bottom: 36px; }
+    .card { background: var(--surface); border-radius: 8px; padding: 24px; }
+    .kicker { font-size: 13px; font-weight: 700; margin-bottom: 6px; }
+    .card h3 { margin: 0 0 12px; font-size: 20px; font-weight: 700; }
+    .card ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 15px; }
+    .card li { margin: 6px 0; }
+    .poster { width: 100%; border-radius: 8px; display: block; }
+    .footer { margin-top: 56px; font-size: 14px; color: var(--muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+    .footer a { color: var(--accent); text-decoration: none; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="bar"></div>
+  <div class="wrap">
+    <header class="topbar">
+      <a class="brand" href="https://github.com/muhib-karim/openclaw-desktop">
+        <img src="./assets/brand/logo.svg" alt="OpenClaw Desktop logo">
+        <strong>OpenClaw Desktop</strong>
+      </a>
+      <div class="nav">
+        <a class="btn" href="https://github.com/muhib-karim/openclaw-desktop">GitHub</a>
+        <a class="btn btn-primary" href="https://github.com/muhib-karim/openclaw-desktop#readme">Documentation</a>
+      </div>
+    </header>
+    <section class="hero">
+      <h1>OpenClaw Desktop</h1>
+      <p>Cross-platform Tauri 2 + Rust + React desktop shell for OpenClaw: CLI setup, local gateway supervisor, logs, and tray.</p>
+      <div class="actions">
+        <a class="btn btn-primary" href="https://github.com/muhib-karim/openclaw-desktop">View Repository</a>
+        <a class="btn" href="https://github.com/muhib-karim/openclaw-desktop/releases">Releases</a>
+        <a class="btn" href="https://github.com/muhib-karim/openclaw-desktop/blob/main/SECURITY.md">Security</a>
+      </div>
+    </section>
+    <section class="metrics"><div class="metric"><strong>Tauri 2 + Rust</strong><span>Native Windows, macOS, Linux</span></div><div class="metric"><strong>Gateway Guard</strong><span>Auto-start, health, log stream</span></div><div class="metric"><strong>Token Auth</strong><span>Embedded dashboard + tray app</span></div></section>
+    <section class="cmd-panel">
+      <h2>Quickstart</h2>
+      <div class="cmd-box">git clone https://github.com/muhib-karim/openclaw-desktop.git &amp;&amp; cd openclaw-desktop &amp;&amp; npm install &amp;&amp; npm run tauri dev</div>
+    </section>
+    <section class="grid">
+        <div class="card">
+          <div class="kicker" style="color:#0F766E">01 LIFECYCLE</div>
+          <h3>CLI and Supervisor</h3>
+          <ul><li>Installs and verifies the OpenClaw CLI</li><li>Auto-starts and supervises local gateway</li><li>Recovers cleanly from unexpected exits</li><li>Lives unobtrusively in the system tray</li></ul>
+        </div>
+        <div class="card">
+          <div class="kicker" style="color:#4338CA">02 INTERFACE</div>
+          <h3>Embedded Dashboard</h3>
+          <ul><li>Embeds web dashboard with token auth</li><li>Real-time stdout/stderr log streaming</li><li>One-click built-in environment diagnostics</li><li>React + TypeScript native desktop chrome</li></ul>
+        </div>
+        <div class="card">
+          <div class="kicker" style="color:#0F766E">03 SECURITY</div>
+          <h3>Hardened Toolchain</h3>
+          <ul><li>Updated Cargo.lock security dependencies</li><li>Automated CodeQL and CI verification</li><li>Local-only gateway binding by default</li><li>MIT open-source desktop distribution</li></ul>
+        </div></section>
+    <img class="poster" src="./assets/brand/poster.png" alt="OpenClaw Desktop architecture overview">
+    <footer class="footer">
+      <span>MIT License · muhib-karim/openclaw-desktop</span>
+      <span><a href="https://github.com/muhib-karim/openclaw-desktop">Source</a> · <a href="https://github.com/muhib-karim/openclaw-desktop/issues">Issues</a></span>
+    </footer>
+  </div>
+</body>
+</html>
