@@ -1,25 +1,31 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::net::{SocketAddr, TcpStream};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager, Runtime,
+    Manager, RunEvent, Runtime,
 };
 use tauri_plugin_opener::OpenerExt;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-const GATEWAY_PORT: u16 = 18789;
+pub const GATEWAY_PORT: u16 = 18789;
 
 /// A closed loopback port can take seconds to refuse on Windows, so never wait on the OS default
 const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -27,12 +33,126 @@ const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 /// How much of a log file is read to show its last lines
 const LOG_TAIL_MAX_BYTES: u64 = 256 * 1024;
 
+/// Maximum log lines an IPC caller may request in one call
+const MAX_LOG_LINES: usize = 2_000;
+
+/// Maximum config file size read when extracting the gateway auth token (1 MiB)
+const MAX_CONFIG_FILE_BYTES: u64 = 1024 * 1024;
+
 /// How often the tray status line is re-checked
 const TRAY_STATUS_INTERVAL: Duration = Duration::from_secs(3);
 
 /// The gateway process this app spawned. Kept so a second start cannot race the first one, and so
-/// the process is reaped once it exits.
+/// the process is terminated/reaped cleanly on stop or app exit.
 static GATEWAY_CHILD: Mutex<Option<Child>> = Mutex::new(None);
+
+/// Prevents concurrent start attempts without holding `GATEWAY_CHILD` across file I/O or spawn().
+static GATEWAY_START_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Shutdown coordination for the background tray status monitor thread.
+static SHUTDOWN_LOCK: Mutex<bool> = Mutex::new(false);
+static SHUTDOWN_CV: Condvar = Condvar::new();
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayControlAction {
+    Stop,
+    Restart,
+}
+
+impl GatewayControlAction {
+    fn as_arg(self) -> &'static str {
+        match self {
+            Self::Stop => "stop",
+            Self::Restart => "restart",
+        }
+    }
+}
+
+/// Bounded O(1)-push / O(1)-evict ring buffer for streaming gateway log lines.
+#[derive(Debug, Clone)]
+pub struct LogRingBuffer {
+    lines: VecDeque<String>,
+    capacity: usize,
+}
+
+impl LogRingBuffer {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            lines: VecDeque::with_capacity(capacity.min(MAX_LOG_LINES)),
+            capacity,
+        }
+    }
+
+    pub fn push_line(&mut self, line: impl Into<String>) {
+        if self.capacity == 0 {
+            return;
+        }
+        if self.lines.len() == self.capacity {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(line.into());
+    }
+
+    pub fn push_chunk(&mut self, chunk: &str) {
+        if self.capacity == 0 {
+            return;
+        }
+        for line in chunk.lines() {
+            let clean = sanitize_log_output(line);
+            self.push_line(clean.into_owned());
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.lines.clear();
+    }
+
+    pub fn render_tail(&self, max_lines: usize) -> String {
+        if max_lines == 0 || self.lines.is_empty() {
+            return String::new();
+        }
+        let skip = self.lines.len().saturating_sub(max_lines);
+        let slice_iter = self.lines.iter().skip(skip);
+        let total_bytes: usize = slice_iter
+            .clone()
+            .map(|s| s.len() + 1)
+            .sum::<usize>()
+            .saturating_sub(1);
+        let mut out = String::with_capacity(total_bytes);
+        for (idx, line) in slice_iter.enumerate() {
+            if idx > 0 {
+                out.push('\n');
+            }
+            out.push_str(line);
+        }
+        out
+    }
+}
+
+struct StartFlightGuard;
+
+impl StartFlightGuard {
+    fn try_acquire() -> Option<Self> {
+        GATEWAY_START_IN_FLIGHT
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for StartFlightGuard {
+    fn drop(&mut self) {
+        GATEWAY_START_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct GatewayDiagnostics {
@@ -61,7 +181,6 @@ fn openclaw_home_dir() -> Result<PathBuf, String> {
 /// Best-effort owner-only permissions
 #[cfg(unix)]
 fn restrict_to_owner(path: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
     if let Err(e) = fs::set_permissions(path, fs::Permissions::from_mode(mode)) {
         eprintln!("Could not restrict permissions on {}: {e}", path.display());
     }
@@ -70,6 +189,18 @@ fn restrict_to_owner(path: &Path, mode: u32) {
 /// The user profile ACL already keeps these paths private on Windows
 #[cfg(not(unix))]
 fn restrict_to_owner(_path: &Path, _mode: u32) {}
+
+fn reject_symlink(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Refusing to follow symlink at {}", path.display()),
+        )),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
 
 fn gateway_log_paths() -> Result<(PathBuf, PathBuf), String> {
     let openclaw_dir = openclaw_home_dir()?;
@@ -118,32 +249,55 @@ fn run_openclaw_output(args: &[&str]) -> Result<std::process::Output, String> {
         .map_err(|e| format!("Failed to run openclaw {}: {}", args.join(" "), e))
 }
 
-fn run_openclaw_gateway_control(action: &str) -> Result<String, String> {
-    let output = run_openclaw_output(&["daemon", action])?;
+fn run_openclaw_gateway_control(action: GatewayControlAction) -> Result<String, String> {
+    let arg = action.as_arg();
+    let output = run_openclaw_output(&["daemon", arg])?;
     if output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if stdout.is_empty() {
-            Ok(format!("Gateway {action} command sent"))
+            Ok(format!("Gateway {arg} command sent"))
         } else {
             Ok(stdout)
         }
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         if stderr.is_empty() {
-            Err(format!("openclaw daemon {action} failed"))
+            Err(format!("openclaw daemon {arg} failed"))
         } else {
             Err(stderr)
         }
     }
 }
 
-/// Start a fresh log file and return a handle in append mode. An append handle always writes at
-/// the real end of the file, so clearing the log while the gateway runs cannot leave a hole in it.
+/// Start a fresh log file with owner-only permissions at creation time and return a handle in
+/// append mode. An append handle always writes at the real end of the file, so clearing the log
+/// while the gateway runs cannot leave a hole in it.
 fn open_fresh_log(path: &Path) -> std::io::Result<fs::File> {
-    fs::write(path, "")?;
-    // Verbose gateway output can include request URLs
+    reject_symlink(path)?;
+    {
+        let mut create_opts = OpenOptions::new();
+        create_opts.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        create_opts.mode(0o600);
+        let _ = create_opts.open(path)?;
+    }
+    // Enforce 0600 on pre-existing files as well (verbose gateway output can include URLs)
     restrict_to_owner(path, 0o600);
     OpenOptions::new().append(true).open(path)
+}
+
+fn truncate_log_file_safely(path: &Path) -> std::io::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    reject_symlink(path)?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).truncate(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let _ = opts.open(path)?;
+    restrict_to_owner(path, 0o600);
+    Ok(())
 }
 
 fn lock_gateway_child() -> MutexGuard<'static, Option<Child>> {
@@ -164,11 +318,53 @@ fn child_still_running(slot: &mut Option<Child>) -> bool {
     alive
 }
 
+/// Terminate and reap a tracked foreground gateway process without holding the global mutex
+/// across `kill()`/`wait()` syscalls. Returns `true` if a live child was terminated.
+fn terminate_child_handle(child: &mut Child) -> bool {
+    match child.try_wait() {
+        Ok(Some(_)) => false,
+        Ok(None) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn terminate_tracked_gateway_child() -> bool {
+    let child = {
+        let mut slot = lock_gateway_child();
+        slot.take()
+    };
+    let Some(mut child) = child else {
+        return false;
+    };
+    terminate_child_handle(&mut child)
+}
+
+fn shutdown_background_resources() {
+    {
+        let mut stopped = SHUTDOWN_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *stopped = true;
+    }
+    SHUTDOWN_CV.notify_all();
+    terminate_tracked_gateway_child();
+}
+
 fn start_gateway_foreground_to_logs() -> Result<(), String> {
-    let mut slot = lock_gateway_child();
-    if child_still_running(&mut slot) {
-        // A start is already in flight: a second process would fight it for the port and the logs
+    let Some(_flight_guard) = StartFlightGuard::try_acquire() else {
+        // Another thread is already spawning the gateway
         return Ok(());
+    };
+
+    {
+        let mut slot = lock_gateway_child();
+        if child_still_running(&mut slot) {
+            return Ok(());
+        }
     }
 
     let (log_path, error_log_path) = gateway_log_paths()?;
@@ -186,6 +382,7 @@ fn start_gateway_foreground_to_logs() -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("Failed to start gateway: {e}"))?;
 
+    let mut slot = lock_gateway_child();
     *slot = Some(child);
     Ok(())
 }
@@ -205,12 +402,10 @@ fn detect_openclaw_version() -> Option<String> {
 
 /// Read the gateway token from OpenClaw config file
 fn read_gateway_token() -> Option<String> {
-    // Try to find the config file
     let home = dirs::home_dir()?;
     let config_path = home.join(".openclaw").join("openclaw.json");
 
     if !config_path.exists() {
-        // Try legacy path
         let legacy_path = home.join(".clawdbot").join("clawdbot.json");
         if legacy_path.exists() {
             return read_token_from_file(&legacy_path);
@@ -222,18 +417,28 @@ fn read_gateway_token() -> Option<String> {
 }
 
 fn read_token_from_file(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_CONFIG_FILE_BYTES {
+        return None;
+    }
     let content = fs::read_to_string(path).ok()?;
     parse_gateway_token(&content)
 }
 
-/// Extract `gateway.auth.token` from the contents of an OpenClaw config file
-fn parse_gateway_token(content: &str) -> Option<String> {
+/// Extract `gateway.auth.token` from the contents of an OpenClaw config file, rejecting empty or
+/// control-character tokens.
+pub fn parse_gateway_token(content: &str) -> Option<String> {
     let json: Value = serde_json::from_str(content).ok()?;
-    json.get("gateway")
+    let token = json
+        .get("gateway")
         .and_then(|g| g.get("auth"))
         .and_then(|a| a.get("token"))
-        .and_then(|t| t.as_str())
-        .map(|s| s.to_string())
+        .and_then(|t| t.as_str())?;
+    let trimmed = token.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -248,29 +453,253 @@ fn dashboard_base_url() -> String {
 }
 
 /// Append the gateway auth token (URL-encoded) to the dashboard URL when available
-fn build_dashboard_url(base_url: &str, token: Option<&str>) -> String {
+pub fn build_dashboard_url(base_url: &str, token: Option<&str>) -> String {
     match token {
         Some(token) => format!("{}?token={}", base_url, urlencoding::encode(token)),
         None => base_url.to_string(),
     }
 }
 
-/// Return the last `max_lines` lines of `content`
-fn tail_lines(content: &str, max_lines: usize) -> String {
-    let log_lines: Vec<&str> = content.lines().collect();
-    let start = log_lines.len().saturating_sub(max_lines);
-    log_lines[start..].join("\n")
+/// Validate that a dashboard navigation URL strictly targets the local loopback gateway port.
+/// Prevents SSRF or unexpected scheme/host navigation.
+pub fn validate_loopback_dashboard_url(
+    raw_url: &str,
+    expected_port: u16,
+) -> Result<tauri::Url, String> {
+    let parsed = raw_url
+        .parse::<tauri::Url>()
+        .map_err(|e| format!("Invalid dashboard URL: {e}"))?;
+    if parsed.scheme() != "http" {
+        return Err(format!(
+            "Refusing non-http dashboard URL scheme: {}",
+            parsed.scheme()
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Refusing dashboard URL with embedded credentials".to_string());
+    }
+    let host_ok = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"));
+    if !host_ok {
+        return Err(format!(
+            "Refusing non-loopback dashboard host: {:?}",
+            parsed.host_str()
+        ));
+    }
+    if parsed.port_or_known_default() != Some(expected_port) {
+        return Err(format!(
+            "Refusing dashboard URL on unexpected port: {:?}",
+            parsed.port_or_known_default()
+        ));
+    }
+    Ok(parsed)
+}
+
+/// Zero-copy reverse byte scan returning the last `max_lines` lines of `content` without
+/// allocating a `Vec<&str>` over the full buffer.
+pub fn tail_lines_slice(content: &str, max_lines: usize) -> &str {
+    if max_lines == 0 || content.is_empty() {
+        return "";
+    }
+    // Match `str::lines()` behavior: ignore a single trailing `\n` (and preceding `\r`).
+    let mut end = content.len();
+    let bytes = content.as_bytes();
+    if end > 0 && bytes[end - 1] == b'\n' {
+        end -= 1;
+        if end > 0 && bytes[end - 1] == b'\r' {
+            end -= 1;
+        }
+    }
+    if end == 0 {
+        return "";
+    }
+
+    let mut remaining = max_lines;
+    let mut pos = end;
+    while pos > 0 {
+        pos -= 1;
+        if bytes[pos] == b'\n' {
+            remaining -= 1;
+            if remaining == 0 {
+                return &content[pos + 1..end];
+            }
+        }
+    }
+    &content[..end]
+}
+
+/// Return the last `max_lines` lines of `content`, normalizing `\r\n` only when `\r` is present.
+pub fn tail_lines(content: &str, max_lines: usize) -> String {
+    let slice = tail_lines_slice(content, max_lines);
+    if !slice.as_bytes().contains(&b'\r') {
+        return slice.to_string();
+    }
+    slice.replace("\r\n", "\n")
+}
+
+/// Strip ANSI escape sequences (CSI, OSC, and 2-byte ESC codes) in a single linear pass.
+/// Zero-copy (`Cow::Borrowed`) when no ESC (`0x1B`) byte is present.
+pub fn strip_ansi_cow(input: &str) -> Cow<'_, str> {
+    let bytes = input.as_bytes();
+    let Some(first_esc) = bytes.iter().position(|&b| b == 0x1b) else {
+        return Cow::Borrowed(input);
+    };
+
+    let mut out = String::with_capacity(input.len());
+    out.push_str(&input[..first_esc]);
+    let mut i = first_esc;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b {
+            i += 1;
+            if i >= bytes.len() {
+                break;
+            }
+            match bytes[i] {
+                b'[' => {
+                    // CSI sequence: ESC [ <param/intermediate>* <final 0x40..=0x7E>
+                    i += 1;
+                    while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                        i += 1;
+                    }
+                    if i < bytes.len() {
+                        i += 1;
+                    }
+                }
+                b']' => {
+                    // OSC sequence terminated by BEL (0x07) or ST (ESC \)
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == 0x07 {
+                            i += 1;
+                            break;
+                        }
+                        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                _ => {
+                    // 2-byte escape sequence
+                    i += 1;
+                }
+            }
+        } else {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && bytes[i] != 0x1b {
+                i += 1;
+            }
+            out.push_str(&input[start..i]);
+        }
+    }
+    Cow::Owned(out)
+}
+
+fn is_token_value_byte(b: u8) -> bool {
+    !matches!(
+        b,
+        b' ' | b'\t' | b'\r' | b'\n' | b'&' | b'#' | b'"' | b'\'' | b')' | b']' | b'>' | b','
+    )
+}
+
+fn matches_ascii_prefix_ignore_case(haystack: &[u8], offset: usize, needle_lower: &[u8]) -> bool {
+    if offset + needle_lower.len() > haystack.len() {
+        return false;
+    }
+    haystack[offset..offset + needle_lower.len()]
+        .iter()
+        .zip(needle_lower.iter())
+        .all(|(&h, &n)| h.to_ascii_lowercase() == n)
+}
+
+/// Redact gateway auth tokens (`?token=...`, `&token=...`, `Bearer ...`) from verbose log lines.
+/// Zero-copy (`Cow::Borrowed`) when no sensitive marker appears in `input`.
+pub fn redact_sensitive_log_data(input: &str) -> Cow<'_, str> {
+    let bytes = input.as_bytes();
+    // Fast scan for either '=' (token=) or ' ' (Bearer ) before doing deeper matching
+    let mut i = 0;
+    let mut first_match = None;
+    while i < bytes.len() {
+        let b = bytes[i].to_ascii_lowercase();
+        if (b == b't' && matches_ascii_prefix_ignore_case(bytes, i, b"token="))
+            || (b == b'b' && matches_ascii_prefix_ignore_case(bytes, i, b"bearer "))
+        {
+            first_match = Some(i);
+            break;
+        }
+        i += 1;
+    }
+    let Some(start_match) = first_match else {
+        return Cow::Borrowed(input);
+    };
+
+    let mut out = String::with_capacity(input.len());
+    out.push_str(&input[..start_match]);
+    i = start_match;
+    while i < bytes.len() {
+        let b = bytes[i].to_ascii_lowercase();
+        if b == b't' && matches_ascii_prefix_ignore_case(bytes, i, b"token=") {
+            out.push_str(&input[i..i + 6]);
+            i += 6;
+            let val_start = i;
+            while i < bytes.len() && is_token_value_byte(bytes[i]) {
+                i += 1;
+            }
+            if i > val_start {
+                out.push_str("[REDACTED]");
+            }
+        } else if b == b'b' && matches_ascii_prefix_ignore_case(bytes, i, b"bearer ") {
+            out.push_str(&input[i..i + 7]);
+            i += 7;
+            let val_start = i;
+            while i < bytes.len() && is_token_value_byte(bytes[i]) {
+                i += 1;
+            }
+            if i > val_start {
+                out.push_str("[REDACTED]");
+            }
+        } else {
+            let ch_start = i;
+            i += 1;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if matches!(c, b't' | b'T' | b'b' | b'B') {
+                    break;
+                }
+                i += 1;
+            }
+            out.push_str(&input[ch_start..i]);
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Strip ANSI escape sequences and redact leaked auth tokens with zero allocations on clean logs.
+pub fn sanitize_log_output(input: &str) -> Cow<'_, str> {
+    match strip_ansi_cow(input) {
+        Cow::Borrowed(clean) => redact_sensitive_log_data(clean),
+        Cow::Owned(stripped) => match redact_sensitive_log_data(&stripped) {
+            Cow::Borrowed(_) => Cow::Owned(stripped),
+            Cow::Owned(redacted) => Cow::Owned(redacted),
+        },
+    }
 }
 
 /// Read the last `max_lines` lines of a log without loading the whole file: only the final
-/// `max_bytes` are read, and bytes that are not valid UTF-8 are replaced instead of failing.
-fn read_log_tail(path: &Path, max_lines: usize, max_bytes: u64) -> std::io::Result<String> {
+/// `max_bytes` are read into a single pre-sized buffer, invalid UTF-8 is replaced lossily,
+/// ANSI codes are stripped, and leaked tokens are redacted.
+pub fn read_log_tail(path: &Path, max_lines: usize, max_bytes: u64) -> std::io::Result<String> {
+    if max_lines == 0 {
+        return Ok(String::new());
+    }
     let mut file = fs::File::open(path)?;
     let len = file.metadata()?.len();
     let start = len.saturating_sub(max_bytes);
+    let expected_len = (len - start) as usize;
     file.seek(SeekFrom::Start(start))?;
 
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(expected_len);
     file.take(max_bytes).read_to_end(&mut bytes)?;
     let text = String::from_utf8_lossy(&bytes);
 
@@ -280,18 +709,26 @@ fn read_log_tail(path: &Path, max_lines: usize, max_bytes: u64) -> std::io::Resu
     } else {
         &text
     };
-    Ok(tail_lines(visible, max_lines))
+    let tail_slice = tail_lines_slice(visible, max_lines);
+    let sanitized = sanitize_log_output(tail_slice);
+    if sanitized.as_bytes().contains(&b'\r') {
+        Ok(sanitized.replace("\r\n", "\n"))
+    } else {
+        Ok(sanitized.into_owned())
+    }
 }
 
 /// Gateway output, followed by the error log when that has any content. Startup failures are
 /// written to stderr, so without this the log panel would show nothing useful for them.
-fn compose_gateway_logs(output: &str, errors: &str) -> String {
+pub fn compose_gateway_logs(output: &str, errors: &str) -> String {
     if errors.trim().is_empty() {
         return output.to_string();
     }
-    format!("{output}\n\n===== gateway_error.log =====\n{errors}")
-        .trim()
-        .to_string()
+    let mut buf = String::with_capacity(output.len() + errors.len() + 34);
+    buf.push_str(output);
+    buf.push_str("\n\n===== gateway_error.log =====\n");
+    buf.push_str(errors);
+    buf.trim().to_string()
 }
 
 /// Check whether something accepts connections on a loopback port, waiting at most `timeout`
@@ -303,6 +740,61 @@ fn is_port_open(port: u16, timeout: Duration) -> bool {
 /// Check if the OpenClaw gateway is running by probing the port
 fn is_gateway_running() -> bool {
     is_port_open(GATEWAY_PORT, PORT_PROBE_TIMEOUT)
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|meta| meta.is_file())
+        .unwrap_or(false)
+}
+
+/// Fast in-process `PATH` executable lookup that avoids spawning `which`/`where` subprocesses.
+/// Rejects names containing path separators to prevent unintended traversal.
+pub fn find_executable_in_path_with(program: &str, path_var: Option<&OsStr>) -> Option<PathBuf> {
+    if program.is_empty()
+        || program.contains('/')
+        || program.contains('\\')
+        || program.contains('\0')
+    {
+        return None;
+    }
+    let path_var = path_var?;
+
+    #[cfg(target_os = "windows")]
+    let extensions: Vec<String> = std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
+        .split(';')
+        .filter(|ext| !ext.is_empty())
+        .map(|ext| ext.to_string())
+        .collect();
+
+    for dir in std::env::split_paths(path_var) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let direct = dir.join(program);
+        if is_executable_file(&direct) {
+            return Some(direct);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            for ext in &extensions {
+                let with_ext = dir.join(format!("{program}{ext}"));
+                if is_executable_file(&with_ext) {
+                    return Some(with_ext);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Sort nvm version directory names (`v22.3.0`) newest first
@@ -426,16 +918,34 @@ async fn start_gateway() -> Result<String, String> {
     run_blocking(start_gateway_blocking).await?
 }
 
+fn stop_gateway_blocking() -> Result<String, String> {
+    let stopped_tracked = terminate_tracked_gateway_child();
+    match run_openclaw_gateway_control(GatewayControlAction::Stop) {
+        Ok(msg) => Ok(msg),
+        Err(_) if stopped_tracked => Ok("Gateway stopped".to_string()),
+        Err(err) => Err(err),
+    }
+}
+
 /// Stop the OpenClaw gateway
 #[tauri::command]
 async fn stop_gateway() -> Result<String, String> {
-    run_blocking(|| run_openclaw_gateway_control("stop")).await?
+    run_blocking(stop_gateway_blocking).await?
+}
+
+fn restart_gateway_blocking() -> Result<String, String> {
+    let stopped_tracked = terminate_tracked_gateway_child();
+    if stopped_tracked {
+        start_gateway_foreground_to_logs()?;
+        return Ok("Gateway restarting...".to_string());
+    }
+    run_openclaw_gateway_control(GatewayControlAction::Restart)
 }
 
 /// Restart the OpenClaw gateway
 #[tauri::command]
 async fn restart_gateway() -> Result<String, String> {
-    run_blocking(|| run_openclaw_gateway_control("restart")).await?
+    run_blocking(restart_gateway_blocking).await?
 }
 
 fn auto_start_gateway_blocking() -> Result<bool, String> {
@@ -454,15 +964,7 @@ async fn auto_start_gateway() -> Result<bool, String> {
 }
 
 fn openclaw_installed() -> bool {
-    #[cfg(target_os = "windows")]
-    let output = hidden_command("cmd")
-        .args(["/c", "where", "openclaw"])
-        .output();
-
-    #[cfg(not(target_os = "windows"))]
-    let output = hidden_command("which").arg("openclaw").output();
-
-    output.map(|o| o.status.success()).unwrap_or(false)
+    find_executable_in_path_with("openclaw", std::env::var_os("PATH").as_deref()).is_some()
 }
 
 /// Check if OpenClaw is installed
@@ -492,8 +994,8 @@ async fn get_gateway_diagnostics() -> Result<GatewayDiagnostics, String> {
 
 fn run_doctor_blocking() -> Result<String, String> {
     let output = run_openclaw_output(&["doctor"])?;
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let stdout = sanitize_log_output(&String::from_utf8_lossy(&output.stdout)).into_owned();
+    let stderr = sanitize_log_output(&String::from_utf8_lossy(&output.stderr)).into_owned();
 
     if output.status.success() {
         if stdout.trim().is_empty() {
@@ -545,16 +1047,18 @@ async fn install_openclaw() -> Result<String, String> {
 }
 
 /// Dashboard URL carrying the gateway auth token, when one is configured
-fn tokenized_dashboard_url() -> String {
-    build_dashboard_url(&dashboard_base_url(), read_gateway_token().as_deref())
+fn tokenized_dashboard_url() -> Result<tauri::Url, String> {
+    let raw = build_dashboard_url(&dashboard_base_url(), read_gateway_token().as_deref());
+    validate_loopback_dashboard_url(&raw, GATEWAY_PORT)
 }
 
 /// Open the dashboard in the default browser. The tokenized URL is built and opened here, so the
 /// token never has to be handed to the webview.
 #[tauri::command]
 async fn open_dashboard_in_browser(app: tauri::AppHandle) -> Result<(), String> {
+    let url = run_blocking(tokenized_dashboard_url).await??;
     app.opener()
-        .open_url(tokenized_dashboard_url(), None::<&str>)
+        .open_url(url.as_str(), None::<&str>)
         .map_err(|e| format!("Failed to open the dashboard in a browser: {e}"))
 }
 
@@ -564,9 +1068,7 @@ async fn open_dashboard_window(app: tauri::AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
         .ok_or("Main window is not available")?;
-    let url = tokenized_dashboard_url()
-        .parse::<tauri::Url>()
-        .map_err(|e| format!("Invalid dashboard URL: {e}"))?;
+    let url = run_blocking(tokenized_dashboard_url).await??;
     window
         .navigate(url)
         .map_err(|e| format!("Failed to navigate: {e}"))
@@ -579,7 +1081,7 @@ fn gateway_logs(lines: Option<usize>) -> Result<String, String> {
         return Ok("No logs available yet. Start the gateway to see logs.".to_string());
     }
 
-    let max_lines = lines.unwrap_or(100);
+    let max_lines = lines.unwrap_or(100).min(MAX_LOG_LINES);
     let output = read_log_tail(&log_path, max_lines, LOG_TAIL_MAX_BYTES)
         .map_err(|e| format!("Failed to read log file: {e}"))?;
     let errors = if error_log_path.exists() {
@@ -598,17 +1100,18 @@ async fn get_gateway_logs(lines: Option<usize>) -> Result<String, String> {
     run_blocking(move || gateway_logs(lines)).await?
 }
 
-/// Clear the gateway logs
-#[tauri::command]
-fn clear_gateway_logs() -> Result<(), String> {
-    let home = dirs::home_dir().ok_or("Could not find home directory")?;
-    let log_path = home.join(".openclaw").join("gateway.log");
-
-    if log_path.exists() {
-        fs::write(&log_path, "").map_err(|e| format!("Failed to clear logs: {e}"))?;
-    }
-
+fn clear_gateway_logs_blocking() -> Result<(), String> {
+    let (log_path, error_log_path) = gateway_log_paths()?;
+    truncate_log_file_safely(&log_path).map_err(|e| format!("Failed to clear logs: {e}"))?;
+    truncate_log_file_safely(&error_log_path)
+        .map_err(|e| format!("Failed to clear error logs: {e}"))?;
     Ok(())
+}
+
+/// Clear both stdout and stderr gateway logs off the UI thread.
+#[tauri::command]
+async fn clear_gateway_logs() -> Result<(), String> {
+    run_blocking(clear_gateway_logs_blocking).await?
 }
 
 fn tray_status_label(running: bool) -> &'static str {
@@ -643,7 +1146,8 @@ fn create_tray_menu<R: Runtime>(
     Ok((menu, status_item))
 }
 
-/// Keep the tray status line in sync with the gateway, and reap the gateway process once it exits
+/// Keep the tray status line in sync with the gateway, reap the gateway process once it exits,
+/// and exit cleanly when shutdown is signaled.
 fn spawn_tray_status_monitor<R: Runtime>(status_item: MenuItem<R>) {
     std::thread::spawn(move || {
         let mut shown = false;
@@ -657,7 +1161,19 @@ fn spawn_tray_status_monitor<R: Runtime>(status_item: MenuItem<R>) {
                     Err(e) => eprintln!("Failed to update tray status: {e}"),
                 }
             }
-            std::thread::sleep(TRAY_STATUS_INTERVAL);
+
+            let guard = SHUTDOWN_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if *guard {
+                break;
+            }
+            let (guard, _) = SHUTDOWN_CV
+                .wait_timeout(guard, TRAY_STATUS_INTERVAL)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if *guard {
+                break;
+            }
         }
     });
 }
@@ -687,7 +1203,7 @@ pub fn run() {
     #[cfg(not(target_os = "windows"))]
     augment_process_path();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // Must be the first plugin: it has to see a second launch before anything else runs
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // Focus existing window instead of opening a duplicate
@@ -704,9 +1220,12 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "start" => run_tray_action("start", start_gateway_blocking),
-                    "stop" => run_tray_action("stop", || run_openclaw_gateway_control("stop")),
+                    "stop" => run_tray_action("stop", stop_gateway_blocking),
                     "dashboard" => show_main_window(app),
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        shutdown_background_resources();
+                        app.exit(0);
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -756,8 +1275,14 @@ pub fn run() {
             get_gateway_diagnostics,
             run_openclaw_doctor,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|_app_handle, event| {
+        if matches!(event, RunEvent::Exit) {
+            shutdown_background_resources();
+        }
+    });
 }
 
 #[cfg(test)]
@@ -800,7 +1325,6 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn npm_and_openclaw_go_through_cmd_on_windows() {
-        // `npm` and `openclaw` are `.cmd` shims there, which `Command` cannot resolve by bare name
         let (program, args) = program_and_args(&npm_command());
         assert_eq!(program, "cmd");
         assert_eq!(args, ["/c", "npm"]);
@@ -894,7 +1418,6 @@ mod tests {
         let lines: Vec<String> = (0..1000).map(|i| format!("line {i}")).collect();
         fs::write(&path, lines.join("\n") + "\n").expect("write test log");
 
-        // 64 bytes hold only the last few lines, and the cut lands in the middle of one
         let tail = read_log_tail(&path, 200, 64).expect("read tail");
         let lines: Vec<&str> = tail.lines().collect();
         assert_eq!(lines.last(), Some(&"line 999"));
@@ -902,6 +1425,24 @@ mod tests {
         assert!(
             lines.iter().all(|line| line.starts_with("line ")),
             "partial first line leaked: {lines:?}"
+        );
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn read_log_tail_strips_ansi_and_redacts_tokens() {
+        let path = temp_file("ansi-secret.log");
+        fs::write(
+            &path,
+            "\x1b[32mINFO\x1b[0m GET /?token=supersecret123&ok=1\n\x1b[31mAUTH\x1b[0m Authorization: Bearer tok_live_987654\n",
+        )
+        .expect("write test log");
+
+        let tail = read_log_tail(&path, 10, 4096).expect("read tail");
+        assert_eq!(
+            tail,
+            "INFO GET /?token=[REDACTED]&ok=1\nAUTH Authorization: Bearer [REDACTED]"
         );
 
         let _ = fs::remove_file(&path);
@@ -919,7 +1460,6 @@ mod tests {
             compose_gateway_logs("started", "EADDRINUSE"),
             "started\n\n===== gateway_error.log =====\nEADDRINUSE"
         );
-        // A gateway that died before printing anything still shows why
         assert_eq!(
             compose_gateway_logs("", "config missing"),
             "===== gateway_error.log =====\nconfig missing"
@@ -950,18 +1490,17 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn child_still_running_is_true_for_a_live_child() {
+    fn child_still_running_is_true_for_a_live_child_and_terminate_reaps_it() {
         let child = hidden_command("sleep")
             .arg("30")
             .spawn()
             .expect("spawn sleep");
         let mut slot = Some(child);
         assert!(child_still_running(&mut slot));
-
-        if let Some(mut child) = slot.take() {
-            child.kill().expect("kill sleep");
-            child.wait().expect("reap sleep");
-        }
+        let mut child = slot.take().expect("child present");
+        assert!(terminate_child_handle(&mut child));
+        assert!(!terminate_child_handle(&mut child));
+        assert!(slot.is_none());
     }
 
     #[test]
@@ -970,8 +1509,7 @@ mod tests {
         let mut handle = open_fresh_log(&path).expect("open log");
         handle.write_all(b"first\n").expect("write first line");
 
-        // What clear_gateway_logs does while the gateway still holds its handle
-        fs::write(&path, "").expect("clear log");
+        truncate_log_file_safely(&path).expect("clear log");
         handle.write_all(b"second\n").expect("write second line");
 
         assert_eq!(fs::read(&path).expect("read log"), b"second\n");
@@ -980,14 +1518,19 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn open_fresh_log_is_private_to_the_owner() {
-        use std::os::unix::fs::PermissionsExt;
-
+    fn open_fresh_log_is_private_to_the_owner_and_rejects_symlinks() {
         let path = temp_file("private.log");
         let _handle = open_fresh_log(&path).expect("open log");
         let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
 
+        let link_path = temp_file("private-symlink.log");
+        let _ = fs::remove_file(&link_path);
+        std::os::unix::fs::symlink(&path, &link_path).expect("create symlink");
+        let err = open_fresh_log(&link_path).expect_err("symlink must be rejected");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+
+        let _ = fs::remove_file(&link_path);
         let _ = fs::remove_file(&path);
     }
 
@@ -1004,10 +1547,18 @@ mod tests {
     }
 
     #[test]
-    fn parse_gateway_token_handles_missing_or_invalid_data() {
+    fn parse_gateway_token_handles_missing_invalid_or_control_char_data() {
         assert_eq!(parse_gateway_token(r#"{"gateway": {}}"#), None);
         assert_eq!(
             parse_gateway_token(r#"{"gateway": {"auth": {"token": 42}}}"#),
+            None
+        );
+        assert_eq!(
+            parse_gateway_token(r#"{"gateway": {"auth": {"token": "   "}}}"#),
+            None
+        );
+        assert_eq!(
+            parse_gateway_token(r#"{"gateway": {"auth": {"token": "abc\ndef"}}}"#),
             None
         );
         assert_eq!(parse_gateway_token("not json"), None);
@@ -1041,14 +1592,28 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_url_parses_as_tauri_url() {
+    fn dashboard_url_validates_strict_loopback_and_rejects_ssrf() {
         let url = build_dashboard_url(&dashboard_base_url(), Some("t/k"));
-        assert!(url.parse::<tauri::Url>().is_ok());
+        assert!(validate_loopback_dashboard_url(&url, GATEWAY_PORT).is_ok());
+        assert!(validate_loopback_dashboard_url("http://localhost:18789/", GATEWAY_PORT).is_ok());
+
+        // Reject external hosts, non-http schemes, wrong port, embedded userinfo
+        assert!(
+            validate_loopback_dashboard_url("http://169.254.169.254:18789/", GATEWAY_PORT).is_err()
+        );
+        assert!(validate_loopback_dashboard_url("https://127.0.0.1:18789/", GATEWAY_PORT).is_err());
+        assert!(validate_loopback_dashboard_url("file:///etc/passwd", GATEWAY_PORT).is_err());
+        assert!(validate_loopback_dashboard_url("http://127.0.0.1:9999/", GATEWAY_PORT).is_err());
+        assert!(
+            validate_loopback_dashboard_url("http://user:pass@127.0.0.1:18789/", GATEWAY_PORT)
+                .is_err()
+        );
     }
 
     #[test]
-    fn tail_lines_keeps_last_lines() {
+    fn tail_lines_keeps_last_lines_and_handles_crlf() {
         assert_eq!(tail_lines("a\nb\nc\nd", 2), "c\nd");
+        assert_eq!(tail_lines("a\r\nb\r\nc\r\n", 2), "b\nc");
     }
 
     #[test]
@@ -1060,5 +1625,53 @@ mod tests {
     #[test]
     fn tail_lines_with_zero_limit_is_empty() {
         assert_eq!(tail_lines("a\nb", 0), "");
+    }
+
+    #[test]
+    fn strip_ansi_cow_is_zero_copy_when_clean_and_strips_csi_and_osc() {
+        let clean = "plain log line without escapes";
+        assert!(matches!(strip_ansi_cow(clean), Cow::Borrowed(_)));
+        assert_eq!(
+            strip_ansi_cow("\x1b[1;34mhello\x1b[0m \x1b]0;title\x07world"),
+            "hello world"
+        );
+    }
+
+    #[test]
+    fn redact_sensitive_log_data_is_zero_copy_when_clean() {
+        let clean = "gateway ready on 127.0.0.1:18789";
+        assert!(matches!(redact_sensitive_log_data(clean), Cow::Borrowed(_)));
+        assert_eq!(
+            redact_sensitive_log_data("GET /ws?token=abc_123&mode=1 Authorization: Bearer xyz999"),
+            "GET /ws?token=[REDACTED]&mode=1 Authorization: Bearer [REDACTED]"
+        );
+    }
+
+    #[test]
+    fn log_ring_buffer_bounds_capacity_and_renders_tail() {
+        let mut ring = LogRingBuffer::new(3);
+        for i in 1..=5 {
+            ring.push_line(format!("line {i}"));
+        }
+        assert_eq!(ring.len(), 3);
+        assert_eq!(ring.render_tail(3), "line 3\nline 4\nline 5");
+        assert_eq!(ring.render_tail(2), "line 4\nline 5");
+        assert_eq!(ring.render_tail(0), "");
+        ring.clear();
+        assert!(ring.is_empty());
+    }
+
+    #[test]
+    fn find_executable_in_path_rejects_traversal_and_finds_binaries() {
+        assert_eq!(
+            find_executable_in_path_with("../sh", std::env::var_os("PATH").as_deref()),
+            None
+        );
+        assert_eq!(
+            find_executable_in_path_with("", std::env::var_os("PATH").as_deref()),
+            None
+        );
+        #[cfg(unix)]
+        assert!(find_executable_in_path_with("sh", std::env::var_os("PATH").as_deref()).is_some());
     }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   composeLogView,
@@ -6,16 +6,14 @@ import {
   gatewayStatusLabel,
   getGatewayState,
   hasStartTimedOut,
+  isSameGatewayStatus,
   toErrorMessage,
   type DoctorOutput,
+  type GatewayStatusSnapshot,
 } from "./lib/gateway";
 import "./App.css";
 
-interface GatewayStatus {
-  running: boolean;
-  port: number;
-  dashboard_url: string;
-}
+type GatewayStatus = GatewayStatusSnapshot;
 
 interface GatewayDiagnostics {
   openclaw_installed: boolean;
@@ -45,6 +43,58 @@ async function loadDiagnostics(): Promise<GatewayDiagnostics | null> {
     return null;
   }
 }
+
+interface LogPanelProps {
+  diagnostics: GatewayDiagnostics | null;
+  logs: string;
+  doctorOutput: DoctorOutput | null;
+  runningDoctor: boolean;
+  onRefreshDiagnostics: () => void;
+  onRunDoctor: () => void;
+  onClose: () => void;
+}
+
+const LogPanel = memo(function LogPanel({
+  diagnostics,
+  logs,
+  doctorOutput,
+  runningDoctor,
+  onRefreshDiagnostics,
+  onRunDoctor,
+  onClose,
+}: LogPanelProps) {
+  const composedLogs = useMemo(
+    () => composeLogView(logs, doctorOutput) || "No logs available yet...",
+    [logs, doctorOutput],
+  );
+
+  return (
+    <div className="log-panel">
+      <div className="log-header">
+        <span>📋 Gateway Logs</span>
+        <div className="log-actions">
+          <button className="log-tool-btn" onClick={onRefreshDiagnostics} title="Refresh diagnostics">
+            Refresh
+          </button>
+          <button className="log-tool-btn" onClick={onRunDoctor} disabled={runningDoctor} title="Run openclaw doctor">
+            {runningDoctor ? "Running..." : "Run Doctor"}
+          </button>
+          <button className="log-close-btn" onClick={onClose} title="Close logs">
+            ✕
+          </button>
+        </div>
+      </div>
+      {diagnostics && (
+        <div className="diagnostics-row">
+          <span>OpenClaw: {describeOpenClawInstall(diagnostics.openclaw_installed, diagnostics.openclaw_version)}</span>
+          <span>Gateway: {diagnostics.gateway_running ? "Running" : "Stopped"}</span>
+          <span>Port: {diagnostics.gateway_port}</span>
+        </div>
+      )}
+      <pre className="log-content">{composedLogs}</pre>
+    </div>
+  );
+});
 
 function App() {
   const [page, setPage] = useState<Page>("loading");
@@ -135,7 +185,7 @@ function App() {
       try {
         const gatewayStatus = await invoke<GatewayStatus>("get_gateway_status");
         if (cancelled) return;
-        setStatus(gatewayStatus);
+        setStatus((prev) => (isSameGatewayStatus(prev, gatewayStatus) ? prev : gatewayStatus));
 
         if (!gatewayStatus.running) {
           // Gateway is down: allow a fresh navigation when it comes back
@@ -195,10 +245,15 @@ function App() {
       inFlight = true;
       try {
         const logContent = await invoke<string>("get_gateway_logs", { lines: 200 });
-        if (!cancelled) setLogs(logContent);
+        if (!cancelled) {
+          setLogs((prev) => (prev === logContent ? prev : logContent));
+        }
       } catch (e) {
         console.error("Failed to fetch logs:", e);
-        if (!cancelled) setLogs(`Could not read the gateway log: ${toErrorMessage(e)}`);
+        const msg = `Could not read the gateway log: ${toErrorMessage(e)}`;
+        if (!cancelled) {
+          setLogs((prev) => (prev === msg ? prev : msg));
+        }
       } finally {
         inFlight = false;
       }
@@ -215,33 +270,47 @@ function App() {
     };
   }, [showLogs]);
 
-  async function refreshDiagnostics() {
-    setDiagnostics(await loadDiagnostics());
-  }
+  const refreshDiagnostics = useCallback(() => {
+    void loadDiagnostics().then((data) => setDiagnostics(data));
+  }, []);
 
-  async function runDoctor() {
+  const runDoctor = useCallback(() => {
     if (runningDoctor) return;
     setRunningDoctor(true);
-    try {
-      const output = await invoke<string>("run_openclaw_doctor");
-      // Kept apart from `logs`, which the log poll replaces every second
-      setDoctorOutput({ text: output, failed: false });
-    } catch (e) {
-      console.error("OpenClaw doctor failed:", e);
-      setDoctorOutput({ text: toErrorMessage(e), failed: true });
-    } finally {
-      setRunningDoctor(false);
-      void refreshDiagnostics();
-    }
-  }
+    void (async () => {
+      try {
+        const output = await invoke<string>("run_openclaw_doctor");
+        // Kept apart from `logs`, which the log poll replaces every second
+        setDoctorOutput({ text: output, failed: false });
+      } catch (e) {
+        console.error("OpenClaw doctor failed:", e);
+        setDoctorOutput({ text: toErrorMessage(e), failed: true });
+      } finally {
+        setRunningDoctor(false);
+        void loadDiagnostics().then((data) => setDiagnostics(data));
+      }
+    })();
+  }, [runningDoctor]);
 
-  function handleRetry() {
+  const closeLogs = useCallback(() => {
+    setShowLogs(false);
+  }, []);
+
+  const toggleLogs = useCallback(() => {
+    setShowLogs((prev) => !prev);
+  }, []);
+
+  const dismissError = useCallback(() => {
+    setError(null);
+  }, []);
+
+  const handleRetry = useCallback(() => {
     setError(null);
     setPage("loading");
     setInitAttempt((attempt) => attempt + 1);
-  }
+  }, []);
 
-  async function handleInstall() {
+  const handleInstall = useCallback(async () => {
     setInstalling(true);
     setError(null);
     try {
@@ -263,9 +332,9 @@ function App() {
       console.error("Auto-start after install failed:", e);
       setError(`OpenClaw was installed, but the gateway could not be started: ${toErrorMessage(e)}`);
     }
-  }
+  }, [markStarting]);
 
-  async function handleStartGateway() {
+  const handleStartGateway = useCallback(async () => {
     if (startingGateway) return;
     setError(null);
     markStarting();
@@ -276,9 +345,9 @@ function App() {
       clearStarting();
       setError(`Could not start the gateway: ${toErrorMessage(e)}`);
     }
-  }
+  }, [startingGateway, markStarting, clearStarting]);
 
-  async function handleRestartGateway() {
+  const handleRestartGateway = useCallback(async () => {
     setError(null);
     try {
       await invoke("restart_gateway");
@@ -289,9 +358,9 @@ function App() {
       console.error("Failed to restart gateway:", e);
       setError(`Could not restart the gateway: ${toErrorMessage(e)}`);
     }
-  }
+  }, [markStarting]);
 
-  async function openInBrowser() {
+  const openInBrowser = useCallback(async () => {
     try {
       // The backend builds the tokenized URL and opens it, so the token never reaches this page
       await invoke("open_dashboard_in_browser");
@@ -299,9 +368,12 @@ function App() {
       console.error("Failed to open the dashboard in a browser:", e);
       setError(`Could not open the dashboard in your browser: ${toErrorMessage(e)}`);
     }
-  }
+  }, []);
 
-  const gatewayState = getGatewayState(status?.running, startingGateway);
+  const gatewayState = useMemo(
+    () => getGatewayState(status?.running, startingGateway),
+    [status?.running, startingGateway],
+  );
 
   // Loading screen
   if (page === "loading") {
@@ -361,7 +433,7 @@ function App() {
 
           <button
             className="primary-btn"
-            onClick={handleInstall}
+            onClick={() => void handleInstall()}
             disabled={installing}
           >
             {installing ? "Installing..." : "Install OpenClaw"}
@@ -399,19 +471,23 @@ function App() {
           {!status?.running ? (
             <button
               className="control-btn start"
-              onClick={handleStartGateway}
+              onClick={() => void handleStartGateway()}
               disabled={startingGateway}
             >
               {startingGateway ? "Starting..." : "▶ Start"}
             </button>
           ) : (
             <>
-              <button className="control-btn restart" onClick={handleRestartGateway} title="Restart Gateway">
+              <button
+                className="control-btn restart"
+                onClick={() => void handleRestartGateway()}
+                title="Restart Gateway"
+              >
                 🔄 Restart
               </button>
               <button
                 className="control-btn icon-btn"
-                onClick={openInBrowser}
+                onClick={() => void openInBrowser()}
                 title="Open in Browser"
               >
                 🔗
@@ -420,7 +496,7 @@ function App() {
           )}
           <button
             className={`control-btn logs-btn ${showLogs ? "active" : ""}`}
-            onClick={() => setShowLogs(!showLogs)}
+            onClick={toggleLogs}
             title={showLogs ? "Hide Logs" : "Show Logs"}
           >
             📋 {showLogs ? "Hide Logs" : "Logs"}
@@ -431,7 +507,7 @@ function App() {
       {error && (
         <div className="error-banner" role="alert">
           <span>{error}</span>
-          <button className="error-dismiss" onClick={() => setError(null)} title="Dismiss">
+          <button className="error-dismiss" onClick={dismissError} title="Dismiss">
             ✕
           </button>
         </div>
@@ -444,7 +520,7 @@ function App() {
           <h2>{startingGateway ? "Starting Gateway..." : "Gateway is not running"}</h2>
           <p>{startingGateway ? "Please wait, this may take a few seconds..." : "Click \"Start\" to launch the OpenClaw gateway"}</p>
           {!startingGateway && (
-            <button className="primary-btn" onClick={handleStartGateway}>
+            <button className="primary-btn" onClick={() => void handleStartGateway()}>
               ▶ Start Gateway
             </button>
           )}
@@ -461,34 +537,15 @@ function App() {
 
       {/* Log Panel */}
       {showLogs && (
-        <div className="log-panel">
-          <div className="log-header">
-            <span>📋 Gateway Logs</span>
-            <div className="log-actions">
-              <button className="log-tool-btn" onClick={refreshDiagnostics} title="Refresh diagnostics">
-                Refresh
-              </button>
-              <button className="log-tool-btn" onClick={runDoctor} disabled={runningDoctor} title="Run openclaw doctor">
-                {runningDoctor ? "Running..." : "Run Doctor"}
-              </button>
-              <button
-                className="log-close-btn"
-                onClick={() => setShowLogs(false)}
-                title="Close logs"
-              >
-                ✕
-              </button>
-            </div>
-          </div>
-          {diagnostics && (
-            <div className="diagnostics-row">
-              <span>OpenClaw: {describeOpenClawInstall(diagnostics.openclaw_installed, diagnostics.openclaw_version)}</span>
-              <span>Gateway: {diagnostics.gateway_running ? "Running" : "Stopped"}</span>
-              <span>Port: {diagnostics.gateway_port}</span>
-            </div>
-          )}
-          <pre className="log-content">{composeLogView(logs, doctorOutput) || "No logs available yet..."}</pre>
-        </div>
+        <LogPanel
+          diagnostics={diagnostics}
+          logs={logs}
+          doctorOutput={doctorOutput}
+          runningDoctor={runningDoctor}
+          onRefreshDiagnostics={refreshDiagnostics}
+          onRunDoctor={runDoctor}
+          onClose={closeLogs}
+        />
       )}
     </main>
   );

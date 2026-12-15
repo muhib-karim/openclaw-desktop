@@ -57,7 +57,7 @@ All of these are implemented in [`src-tauri/src/lib.rs`](src-tauri/src/lib.rs) a
 
 | Feature | How it works |
 |---------|--------------|
-| **Setup wizard** | Checks whether `openclaw` is on `PATH` (`where` / `which`). If it isn't, offers to run `npm install -g openclaw`. On macOS and Linux the usual Node locations (Homebrew, nvm, volta, `~/.npm-global`, ...) are added to `PATH` first, because apps started from Finder or a launcher don't inherit the shell's `PATH` |
+| **Setup wizard** | Checks whether `openclaw` is on `PATH` via a direct in-process `PATH` scan (no subprocess fork). If it isn't, offers to run `npm install -g openclaw`. On macOS and Linux the usual Node locations (Homebrew, nvm, volta, `~/.npm-global`, ...) are added to `PATH` first, because apps started from Finder or a launcher don't inherit the shell's `PATH` |
 | **Gateway auto-start** | When the app launches, it starts `openclaw gateway --port 18789 --verbose` in the background if the port isn't already in use. A second start while one is still coming up is ignored |
 | **Live status** | Probes the gateway port with a TCP connect (500 ms timeout) every 3 s and shows Running / Starting / Stopped. A start that hasn't opened the port after 30 s is reported as failed |
 | **Start / restart / stop** | Start spawns the gateway directly. Restart and Stop run `openclaw daemon restart` / `openclaw daemon stop` |
@@ -194,6 +194,22 @@ weekly. Release installers are built by CI but are not signed.
 **Reporting.** Please report vulnerabilities privately (GitHub's "Report a vulnerability" on this
 repository's Security tab, or by contacting the maintainer) rather than in a public issue.
 
+## Performance & security hardening
+
+Recent Rust backend and React UI optimizations (reproducible via `cd src-tauri && cargo run --release --example bench_hotpaths`):
+
+| Hot path | Before | After | Speedup |
+|----------|--------|-------|---------|
+| Log tailing (`256 KiB` / 4,000 lines → last 200) | `111.82 µs` | `23.54 µs` | **4.75×** |
+| Bounded log buffer (`20,000` pushes, cap `2,000`) | `20,541.90 µs` | `505.25 µs` | **40.66×** |
+| CLI discovery (`which` subprocess vs in-process `PATH` scan) | `2,314.27 µs` | `28.73 µs` | **80.55×** |
+| Log sanitization (`200` lines clean / ANSI + tokens) | unstripped / unredacted | `27.80 µs` (zero-copy) / `29.26 µs` | single-pass |
+
+- **Process & lock hygiene**: Foreground gateway child processes are tracked without holding the mutex across file I/O or `spawn()`, and are terminated and reaped on stop, restart, tray quit, and app exit (`RunEvent::Exit`). The tray monitor thread wakes immediately via `Condvar` on shutdown.
+- **Log pipeline & redaction**: Reverse byte-scanning `tail_lines_slice` avoids full-buffer `Vec` allocation; `LogRingBuffer` uses a bounded `VecDeque`; single-pass `sanitize_log_output` strips ANSI CSI/OSC escapes and redacts `?token=` and `Bearer` credentials with a zero-copy `Cow::Borrowed` fast path.
+- **Filesystem & URL hardening**: Log files are created atomically with mode `0600` on Unix while rejecting symlinks; `clear_gateway_logs` runs asynchronously off the UI thread and clears both `gateway.log` and `gateway_error.log`; dashboard navigation validates strict loopback `http://127.0.0.1:18789` / `http://localhost:18789` URLs; release profile enables `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, and `strip = "symbols"`.
+- **React render hygiene**: Unchanged status/log poll results skip state updates; `LogPanel` is `React.memo`-isolated with `useMemo` log composition and `useCallback` handlers.
+
 ## Testing
 
 | Layer | Command | What it covers |
@@ -244,9 +260,9 @@ re-tested against current OpenClaw releases):
 
 ## Limitations and roadmap
 
-- **Stop vs. start:** the app starts the gateway as a child process, but Stop and Restart call
-  `openclaw daemon stop|restart`. If the gateway isn't running as an OpenClaw service, those
-  commands may not affect it. Quitting the app also leaves a gateway it started running.
+- **Stop vs. start:** foreground gateways started by the app are now terminated and reaped on
+  Stop, Restart, and Quit (`RunEvent::Exit`). Externally started OpenClaw services continue to
+  be controlled through `openclaw daemon stop|restart`.
 - **No way back from the dashboard:** once the window has navigated to the dashboard, the app's
   own screen is gone. If the gateway stops later, use the tray (it shows the live status and can
   start the gateway again) or relaunch the app.

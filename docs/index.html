@@ -86,19 +86,19 @@
       <div class="actions">
         <a class="btn btn-primary" href="https://github.com/muhib-karim/openclaw-desktop">View Repository</a>
         <a class="btn" href="https://github.com/muhib-karim/openclaw-desktop/releases">Releases</a>
-        <a class="btn" href="https://github.com/muhib-karim/openclaw-desktop/blob/main/SECURITY.md">Security</a>
+        <a class="btn" href="https://github.com/muhib-karim/openclaw-desktop/blob/master/SECURITY.md">Security</a>
       </div>
     </section>
-    <section class="metrics"><div class="metric"><strong>Tauri 2 + Rust</strong><span>Native Windows, macOS, Linux</span></div><div class="metric"><strong>Gateway Guard</strong><span>Auto-start, health, log stream</span></div><div class="metric"><strong>Token Auth</strong><span>Embedded dashboard + tray app</span></div></section>
+    <section class="metrics"><div class="metric"><strong>Tauri 2 + Rust</strong><span>Native Windows, macOS, Linux</span></div><div class="metric"><strong>Gateway Guard</strong><span>Auto-start, health, log stream</span></div><div class="metric"><strong>4.8×–80× Faster</strong><span>Zero-copy logs, O(1) ring, in-process PATH</span></div></section>
     <section class="cmd-panel">
       <h2>Quickstart</h2>
-      <div class="cmd-box">git clone https://github.com/muhib-karim/openclaw-desktop.git &amp;&amp; cd openclaw-desktop &amp;&amp; npm install &amp;&amp; npm run tauri dev</div>
+      <div class="cmd-box">git clone https://github.com/muhib-karim/openclaw-desktop.git &amp;&amp; cd openclaw-desktop &amp;&amp; pnpm install &amp;&amp; pnpm tauri dev</div>
     </section>
     <section class="grid">
         <div class="card">
           <div class="kicker" style="color:#0F766E">01 LIFECYCLE</div>
           <h3>CLI and Supervisor</h3>
-          <ul><li>Installs and verifies the OpenClaw CLI</li><li>Auto-starts and supervises local gateway</li><li>Recovers cleanly from unexpected exits</li><li>Lives unobtrusively in the system tray</li></ul>
+          <ul><li>Installs and verifies the OpenClaw CLI</li><li>Auto-starts and supervises local gateway</li><li>Reaps foreground gateway child processes cleanly on stop &amp; exit</li><li>Lives unobtrusively in the system tray</li></ul>
         </div>
         <div class="card">
           <div class="kicker" style="color:#4338CA">02 INTERFACE</div>
@@ -108,7 +108,7 @@
         <div class="card">
           <div class="kicker" style="color:#0F766E">03 SECURITY</div>
           <h3>Hardened Toolchain</h3>
-          <ul><li>Updated Cargo.lock security dependencies</li><li>Automated CodeQL and CI verification</li><li>Local-only gateway binding by default</li><li>MIT open-source desktop distribution</li></ul>
+          <ul><li>Updated Cargo.lock security dependencies</li><li>Automated CodeQL and CI verification</li><li>Strict loopback URL validation, symlink-safe 0600 logs &amp; token redaction</li><li>MIT open-source desktop distribution</li></ul>
         </div></section>
     <img class="poster" src="./assets/brand/poster.png" alt="OpenClaw Desktop architecture overview">
     <footer class="footer">

@@ -6,6 +6,7 @@ import {
   gatewayStatusLabel,
   getGatewayState,
   hasStartTimedOut,
+  isSameGatewayStatus,
   toErrorMessage,
 } from "./gateway";
 
@@ -110,5 +111,19 @@ describe("toErrorMessage", () => {
     expect(toErrorMessage(undefined)).toBe("Unknown error");
     expect(toErrorMessage("")).toBe("Unknown error");
     expect(toErrorMessage({ code: 1 })).toBe("Unknown error");
+  });
+});
+
+describe("isSameGatewayStatus", () => {
+  const base = { running: true, port: 18789, dashboard_url: "http://127.0.0.1:18789/" };
+
+  it("returns true for equal status snapshots", () => {
+    expect(isSameGatewayStatus(base, { ...base })).toBe(true);
+  });
+
+  it("returns false when prev is null or any field differs", () => {
+    expect(isSameGatewayStatus(null, base)).toBe(false);
+    expect(isSameGatewayStatus(base, { ...base, running: false })).toBe(false);
+    expect(isSameGatewayStatus(base, { ...base, port: 18790 })).toBe(false);
   });
 });
