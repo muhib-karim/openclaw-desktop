@@ -9,7 +9,7 @@ Guidance for coding agents working in `OpenClaw-Desktop`.
 - Tauri/Rust source: `src-tauri/src/`.
 - Main Rust commands exposed to frontend via `#[tauri::command]` in `src-tauri/src/lib.rs`.
 - Package manager: `pnpm` only. The version is pinned by `packageManager` in `package.json` and `pnpm-lock.yaml` is the only lockfile; do not add lockfiles for other managers.
-- CI workflows: `.github/workflows/ci.yml` (ESLint, typecheck, Vitest, build, audit; cargo fmt/clippy/test on Linux and Windows; gitleaks) and `.github/workflows/build.yml` (tag-triggered release builds). Actions are pinned to commit SHAs; keep them pinned when editing.
+- CI workflows: `.github/workflows/ci.yml` (ESLint, typecheck, Vitest, build, audit; cargo fmt/clippy/test on Linux and Windows; gitleaks) and `.github/workflows/release.yml` (tag-triggered release builds). Actions are pinned to commit SHAs; keep them pinned when editing.
 
 ## Local Setup
 

@@ -5,8 +5,11 @@ All notable changes to this project are documented in this file. Entries follow 
 
 ## [Unreleased]
 
-- A v0.2.0 release is prepared as a draft and has not been published yet.
-- Changes on `master` since v0.1.0: see the [comparison](https://github.com/muhib-karim/openclaw-desktop/compare/v0.1.0...master).
+- Changes on `master` since v0.2.0: see the [comparison](https://github.com/muhib-karim/openclaw-desktop/compare/v0.2.0...master).
+
+## [0.2.0] - 2026-12-16
+
+[Comparison since v0.1.0](https://github.com/muhib-karim/openclaw-desktop/compare/v0.1.0...v0.2.0).
 
 ### Performance & Hardening
 
@@ -45,6 +48,8 @@ All notable changes to this project are documented in this file. Entries follow 
 - Removed the Ko-fi support links from the app, the README and the release notes template.
 - pnpm is the only supported package manager (`bun.lock` removed); dev tooling refreshed.
 - CI: ESLint, a Windows Rust job, a gitleaks scan, pinned actions, timeouts and Dependabot.
+- Unified `.github/workflows/release.yml` collecting cross-platform Tauri installers into a single release with verified `SHA256SUMS.txt`.
+- Updated Rust lockfile (`serde` 1.0.230, `serde_json` 1.0.157), dev tooling (`vite` 8.4.2, `eslint` 10.17.0, `jsdom` 31.2.0, `typescript-eslint` 8.75.0, `globals` 17.15.0), and pinned GitHub Actions (`actions/setup-node` v7.2.0, `github/codeql-action` v4.39.6).
 
 ## [0.1.0] - 2026-02-17
 

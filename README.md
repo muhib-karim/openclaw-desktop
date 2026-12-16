@@ -230,7 +230,7 @@ All of these run in GitHub Actions on every push to `master` and every pull requ
 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). The Rust job runs on `ubuntu-22.04` and
 `windows-latest`, so the Windows-only code paths are compiled and tested too; a third job scans
 the history for secrets. A separate tag-triggered workflow
-([`build.yml`](.github/workflows/build.yml)) builds the release installers for Windows, macOS and
+([`release.yml`](.github/workflows/release.yml)) builds the release installers for Windows, macOS and
 Linux.
 
 ## Project structure
@@ -248,7 +248,7 @@ openclaw-desktop/
 │   └── capabilities/        # Tauri permission capabilities
 ├── docs/banner.svg
 ├── eslint.config.js
-└── .github/                 # workflows/ci.yml (checks), workflows/build.yml (release builds),
+└── .github/                 # workflows/ci.yml (checks), workflows/release.yml (release builds),
                              # dependabot.yml
 ```
 
