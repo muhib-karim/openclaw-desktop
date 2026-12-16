@@ -23,6 +23,11 @@
 <p align="center">
   <a href="https://github.com/muhib-karim/openclaw-desktop/actions/workflows/ci.yml"><img src="https://github.com/muhib-karim/openclaw-desktop/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI status on master"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <a href="https://github.com/muhib-karim/openclaw-desktop/releases"><img src="https://img.shields.io/github/downloads/muhib-karim/openclaw-desktop/total?style=for-the-badge&color=22C55E&label=Total%20Downloads" alt="Total Downloads"></a>
+  <a href="https://github.com/muhib-karim/openclaw-desktop/releases/latest"><img src="https://img.shields.io/github/v/release/muhib-karim/openclaw-desktop?style=for-the-badge&color=F6B13E&label=Release" alt="Latest Release"></a>
+  <a href="https://github.com/muhib-karim/openclaw-desktop/stargazers"><img src="https://img.shields.io/github/stars/muhib-karim/openclaw-desktop?style=for-the-badge&color=FBBF24&label=Stars" alt="GitHub Stars"></a>
+  <a href="https://github.com/muhib-karim/openclaw-desktop/network/members"><img src="https://img.shields.io/github/forks/muhib-karim/openclaw-desktop?style=for-the-badge&color=38BDF8&label=Forks" alt="GitHub Forks"></a>
+  <a href="https://buymeacoffee.com/muhib.karim"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=071222&labelColor=0B192E" alt="Buy Me a Coffee"></a>
 </p>
 
 ---
@@ -293,6 +298,17 @@ Issues and pull requests are welcome. Before opening a pull request, run `pnpm l
 and, in `src-tauri/`, `cargo fmt --all -- --check` and `cargo test`. Please keep each pull request
 focused and say how you tested it.
 
+
+## Support
+
+<p align="center">
+  If <strong>OpenClaw Desktop</strong> saves you time, consider supporting ongoing development:
+</p>
+<p align="center">
+  <a href="https://buymeacoffee.com/muhib.karim" target="_blank" rel="noopener noreferrer">
+    <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="48">
+  </a>
+</p>
 ## License
 
 [MIT](LICENSE)
