@@ -3,129 +3,478 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OpenClaw Desktop | muhib-karim</title>
-  <meta name="description" content="Cross-platform Tauri 2 + Rust + React desktop shell for OpenClaw: CLI setup, local gateway supervisor, logs, and tray.">
+  <title>OpenClaw Desktop — Native Tauri Supervisor</title>
+  <meta name="description" content="Cross-platform Tauri 2 + Rust + React desktop supervisor for OpenClaw: CLI setup, local gateway guard, zero-copy log ring, diagnostics, and tray.">
   <meta property="og:title" content="OpenClaw Desktop">
   <meta property="og:description" content="Cross-platform Tauri 2 + Rust + React desktop shell for OpenClaw: CLI setup, local gateway supervisor, logs, and tray.">
   <meta property="og:image" content="https://muhib-karim.github.io/openclaw-desktop/assets/brand/banner.png">
+  <meta name="theme-color" content="#0B0C0F">
   <link rel="icon" type="image/svg+xml" href="./assets/brand/logo.svg">
   <style>
     :root {
-      --bg: #F6F4EE;
-      --surface: #EAE5DA;
-      --ink: #15181C;
-      --muted: #4B5563;
-      --accent: #0F766E;
-      --accent2: #4338CA;
-      --btn-fg: #FFFFFF;
+      color-scheme: dark;
+      --bg: #0B0C0F;
+      --bg-recessed: #0F1116;
+      --surface: #14161B;
+      --surface-raised: #1C1F27;
+      --ink: #F4F5F7;
+      --body: #A1A6B3;
+      --muted: #6E7485;
+      --border: #232732;
+      --border-strong: #333845;
+      --accent: #E54D2E;
+      --accent-hover: #F05D3F;
+      --accent-soft: rgba(229, 77, 46, 0.14);
+      --ok: #22C55E;
+      --ease: cubic-bezier(0.23, 1, 0.32, 1);
+      --sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
-    * { box-sizing: border-box; }
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scrollbar-color: var(--border-strong) var(--bg); }
     body {
       margin: 0;
-      font-family: 'Noto Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
-      font-weight: 400;
+      font-family: var(--sans);
+      font-size: 15px;
+      line-height: 1.6;
       background: var(--bg);
       color: var(--ink);
-      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
     }
-    .bar { height: 6px; background: var(--accent); width: 100%; }
-    .wrap { max-width: 1040px; margin: 0 auto; padding: 32px 24px 72px; }
-    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 48px; }
-    .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; color: var(--ink); }
-    .brand img { width: 40px; height: 40px; border-radius: 6px; }
-    .brand strong { font-size: 20px; font-weight: 700; }
-    .nav { display: flex; gap: 12px; flex-wrap: wrap; }
-    .btn {
-      display: inline-block;
-      padding: 10px 16px;
+    a { color: var(--ink); text-decoration: none; text-underline-offset: 3px; }
+    a:hover { text-decoration: underline; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+    code, pre { font-family: var(--mono); }
+
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+    /* Nav */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(11, 12, 15, 0.94);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      height: 56px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--ink);
+      font-weight: 600;
+      font-size: 14.5px;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+    .brand:hover { text-decoration: none; }
+    .ver-chip {
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 11.5px;
+      padding: 2px 7px;
       border-radius: 4px;
       background: var(--surface);
-      color: var(--ink);
-      font-size: 14px;
-      font-weight: 700;
-      text-decoration: none;
+      border: 1px solid var(--border);
+      color: var(--body);
     }
-    .btn-primary { background: var(--accent); color: var(--btn-fg); }
-    .hero h1 { font-size: 40px; line-height: 1.15; margin: 0 0 16px; font-weight: 700; }
-    .hero p { font-size: 20px; color: var(--muted); max-width: 760px; margin: 0 0 28px; }
-    .actions { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 36px; }
-    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 44px; }
-    .metric { background: var(--surface); border-radius: 6px; padding: 18px 20px; }
-    .metric strong { display: block; font-size: 20px; font-weight: 700; color: var(--ink); }
-    .metric span { display: block; font-size: 14px; color: var(--muted); margin-top: 4px; }
-    .cmd-panel { background: var(--surface); border-radius: 8px; padding: 24px; margin-bottom: 44px; }
-    .cmd-panel h2 { margin: 0 0 12px; font-size: 20px; font-weight: 700; }
-    .cmd-box { background: #15181C; color: #F6F4EE; border-radius: 6px; padding: 14px 16px; font-size: 15px; overflow-x: auto; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px; margin-bottom: 36px; }
-    .card { background: var(--surface); border-radius: 8px; padding: 24px; }
-    .kicker { font-size: 13px; font-weight: 700; margin-bottom: 6px; }
-    .card h3 { margin: 0 0 12px; font-size: 20px; font-weight: 700; }
-    .card ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 15px; }
+    .nav-links { display: flex; align-items: center; gap: 20px; font-size: 13.5px; }
+    .nav-links a { color: var(--body); font-weight: 500; transition: color 140ms var(--ease); }
+    .nav-links a:hover { color: var(--ink); text-decoration: none; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 38px;
+      padding: 0 16px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-raised);
+      color: var(--ink);
+      font-family: inherit;
+      font-size: 13.5px;
+      font-weight: 500;
+      text-decoration: none;
+      white-space: nowrap;
+      transition: background-color 140ms var(--ease), border-color 140ms var(--ease), transform 120ms var(--ease);
+    }
+    .btn:hover { background: #242833; border-color: #424858; text-decoration: none; }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #FFFFFF;
+      font-weight: 600;
+    }
+    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn-ghost { background: transparent; border-color: var(--border); color: var(--body); }
+    .btn-ghost:hover { color: var(--ink); border-color: var(--border-strong); background: var(--surface); }
+    .btn-sm { min-height: 32px; padding: 0 12px; font-size: 12.5px; }
+
+    /* Hero + Live Supervisor Window Mockup */
+    .hero { padding: 56px 0 44px; border-bottom: 1px solid var(--border); }
+    .hero-grid { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 32px; align-items: center; }
+    .kicker-line {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--body);
+      margin-bottom: 14px;
+    }
+    .cue-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+    h1 {
+      margin: 0 0 16px;
+      font-size: clamp(30px, 4.2vw, 44px);
+      line-height: 1.1;
+      letter-spacing: -0.025em;
+      font-weight: 600;
+      color: var(--ink);
+      text-wrap: balance;
+    }
+    .hero-sub {
+      margin: 0 0 24px;
+      color: var(--body);
+      font-size: 15.5px;
+      max-width: 56ch;
+    }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+
+    /* Native Window Preview */
+    .app-frame {
+      background: var(--bg-recessed);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .app-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px 10px;
+      padding: 8px 14px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .app-bar-left { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+    .app-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--ink);
+    }
+    .app-status-ok { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+    .app-pill {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: var(--accent-soft);
+      border: 1px solid rgba(229, 77, 46, 0.35);
+      color: var(--ink);
+    }
+    .app-diag {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 11.5px;
+      color: var(--body);
+    }
+    .app-logs {
+      margin: 0;
+      padding: 14px;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.6;
+      color: var(--body);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .app-logs .ok { color: var(--ok); }
+    .app-logs .hl { color: var(--ink); }
+
+    /* Sections */
+    section { padding: 48px 0; border-bottom: 1px solid var(--border); }
+    main > section:last-of-type { border-bottom: 0; }
+    .section-kicker {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+    h2 {
+      margin: 0 0 10px;
+      font-size: clamp(22px, 2.6vw, 26px);
+      font-weight: 600;
+      line-height: 1.22;
+      letter-spacing: -0.02em;
+    }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .metric {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 18px 20px;
+    }
+    .metric strong {
+      display: block;
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .metric span { display: block; font-size: 13.5px; color: var(--body); margin-top: 4px; }
+
+    .cmd-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 20px;
+    }
+    .cmd-box {
+      background: var(--bg-recessed);
+      border: 1px solid var(--border);
+      color: var(--ink);
+      border-radius: 6px;
+      padding: 12px 14px;
+      font-family: var(--mono);
+      font-size: 13px;
+      overflow-x: auto;
+      margin-top: 12px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 20px;
+    }
+    .card-num {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+    .card h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; }
+    .card ul { margin: 0; padding-left: 18px; color: var(--body); font-size: 13.5px; }
     .card li { margin: 6px 0; }
-    .poster { width: 100%; border-radius: 8px; display: block; }
-    .footer { margin-top: 56px; font-size: 14px; color: var(--muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-    .footer a { color: var(--accent); text-decoration: none; font-weight: 700; }
+
+    .poster-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .poster { width: 100%; height: auto; display: block; }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 0 40px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px 24px;
+    }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 16px; }
+    .footer-links a { color: var(--ink); font-weight: 500; }
+
+    @media (max-width: 900px) {
+      .hero-grid, .metrics, .grid { grid-template-columns: 1fr; }
+      .nav-links { display: none; }
+    }
+    @media (max-width: 600px) {
+      .wrap { padding: 0 16px; }
+      .hero { padding: 32px 0 28px; }
+      section { padding: 32px 0; }
+      .app-logs { font-size: 11px; padding: 12px; }
+      .app-bar .ver-chip { display: none; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; }
+    }
   </style>
 </head>
 <body>
-  <div class="bar"></div>
-  <div class="wrap">
-    <header class="topbar">
-      <a class="brand" href="https://github.com/muhib-karim/openclaw-desktop">
-        <img src="./assets/brand/logo.svg" alt="OpenClaw Desktop logo">
-        <strong>OpenClaw Desktop</strong>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="#">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="20" height="20" rx="5" stroke="#333845" stroke-width="1.5" fill="#14161B"/>
+          <path d="M7.5 8.5L11.5 12L7.5 15.5" stroke="#E54D2E" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M12.5 15.5H16.5" stroke="#F4F5F7" stroke-width="1.75" stroke-linecap="round"/>
+        </svg>
+        <span>OpenClaw Desktop</span>
+        <span class="ver-chip">v0.2.0</span>
       </a>
-      <div class="nav">
-        <a class="btn" href="https://github.com/muhib-karim/openclaw-desktop">GitHub</a>
-        <a class="btn btn-primary" href="https://github.com/muhib-karim/openclaw-desktop#readme">Documentation</a>
-      </div>
-    </header>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#telemetry">Performance</a>
+        <a href="#quickstart">Quickstart</a>
+        <a href="#capabilities">Architecture</a>
+        <a href="#overview">Overview</a>
+        <a href="https://github.com/muhib-karim/openclaw-desktop" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+      <a class="btn btn-primary btn-sm" href="https://github.com/muhib-karim/openclaw-desktop/releases" target="_blank" rel="noopener">Releases</a>
+    </div>
+  </header>
+
+  <main>
     <section class="hero">
-      <h1>OpenClaw Desktop</h1>
-      <p>Cross-platform Tauri 2 + Rust + React desktop shell for OpenClaw: CLI setup, local gateway supervisor, logs, and tray.</p>
-      <div class="actions">
-        <a class="btn btn-primary" href="https://github.com/muhib-karim/openclaw-desktop">View Repository</a>
-        <a class="btn" href="https://github.com/muhib-karim/openclaw-desktop/releases">Releases</a>
-        <a class="btn" href="https://github.com/muhib-karim/openclaw-desktop/blob/master/SECURITY.md">Security</a>
+      <div class="wrap hero-grid">
+        <div>
+          <div class="kicker-line">
+            <span class="cue-dot" aria-hidden="true"></span>
+            <span>Tauri 2 · Rust Supervisor · React + TypeScript</span>
+          </div>
+          <h1>Native desktop supervisor for your OpenClaw gateway</h1>
+          <p class="hero-sub">
+            Cross-platform Tauri 2 shell that handles OpenClaw CLI provisioning, local daemon lifecycle on port 18789, zero-copy diagnostics streaming, and system tray control across Windows, macOS, and Linux.
+          </p>
+          <div class="actions">
+            <a class="btn btn-primary" href="https://github.com/muhib-karim/openclaw-desktop/releases" target="_blank" rel="noopener">Download Release</a>
+            <a class="btn" href="https://github.com/muhib-karim/openclaw-desktop#readme" target="_blank" rel="noopener">Documentation</a>
+            <a class="btn" href="https://github.com/muhib-karim/openclaw-desktop/blob/master/SECURITY.md" target="_blank" rel="noopener">Security</a>
+          </div>
+        </div>
+
+        <aside class="app-frame" aria-label="Supervisor Window Preview">
+          <div class="app-bar">
+            <span class="app-bar-left">OpenClaw Desktop <span class="ver-chip">v2026.2.1</span></span>
+            <span class="app-status"><span class="app-status-ok" aria-hidden="true"></span>Gateway Running</span>
+            <span class="app-pill">Logs</span>
+          </div>
+          <div class="app-diag">
+            <span>OpenClaw: 2026.2.1</span>
+            <span>Gateway: Running</span>
+            <span>Port: 18789</span>
+          </div>
+          <pre class="app-logs"><span class="hl">[supervisor]</span> resolved openclaw via cached PATH
+<span class="ok">[gateway]</span>    listening 127.0.0.1:18789 (auth ok)
+<span class="hl">[ring-log]</span>   attached zero-copy tail (200 cap)
+<span class="ok">[doctor]</span>     loopback valid · 0600 logs verified</pre>
+        </aside>
       </div>
     </section>
-    <section class="metrics"><div class="metric"><strong>Tauri 2 + Rust</strong><span>Native Windows, macOS, Linux</span></div><div class="metric"><strong>Gateway Guard</strong><span>Auto-start, health, log stream</span></div><div class="metric"><strong>4.8×–80× Faster</strong><span>Zero-copy logs, O(1) ring, in-process PATH</span></div></section>
-    <section class="cmd-panel">
-      <h2>Quickstart</h2>
-      <div class="cmd-box">git clone https://github.com/muhib-karim/openclaw-desktop.git &amp;&amp; cd openclaw-desktop &amp;&amp; pnpm install &amp;&amp; pnpm tauri dev</div>
+
+    <section id="telemetry">
+      <div class="wrap">
+        <div class="section-kicker">Runtime Characteristics</div>
+        <h2>Built with fat-LTO Rust</h2>
+        <div class="metrics">
+          <div class="metric"><strong>Tauri 2 + Rust</strong><span>Native binary shell for Windows, macOS, and Linux</span></div>
+          <div class="metric"><strong>Gateway Guard</strong><span>Auto-start, port health probe, clean child process reaping</span></div>
+          <div class="metric"><strong>4.8×–80.6× Faster</strong><span>In-process PATH cache, O(1) log ring, zero-copy tail reads</span></div>
+        </div>
+      </div>
     </section>
-    <section class="grid">
-        <div class="card">
-          <div class="kicker" style="color:#0F766E">01 LIFECYCLE</div>
-          <h3>CLI and Supervisor</h3>
-          <ul><li>Installs and verifies the OpenClaw CLI</li><li>Auto-starts and supervises local gateway</li><li>Reaps foreground gateway child processes cleanly on stop &amp; exit</li><li>Lives unobtrusively in the system tray</li></ul>
+
+    <section id="quickstart">
+      <div class="wrap">
+        <div class="cmd-panel">
+          <div class="section-kicker">Local Build</div>
+          <h2 style="margin-bottom:4px;">Quickstart</h2>
+          <p style="margin:0;color:var(--body);font-size:14px;">Requires Node.js, pnpm, and a stable Rust toolchain.</p>
+          <div class="cmd-box"><code>git clone https://github.com/muhib-karim/openclaw-desktop.git &amp;&amp; cd openclaw-desktop &amp;&amp; pnpm install &amp;&amp; pnpm tauri dev</code></div>
         </div>
-        <div class="card">
-          <div class="kicker" style="color:#4338CA">02 INTERFACE</div>
-          <h3>Embedded Dashboard</h3>
-          <ul><li>Embeds web dashboard with token auth</li><li>Real-time stdout/stderr log streaming</li><li>One-click built-in environment diagnostics</li><li>React + TypeScript native desktop chrome</li></ul>
+      </div>
+    </section>
+
+    <section id="capabilities">
+      <div class="wrap">
+        <div class="section-kicker">Supervisor Subsystems</div>
+        <h2>Core Architecture</h2>
+        <div class="grid">
+          <div class="card">
+            <div class="card-num">01 / Lifecycle</div>
+            <h3>CLI and Supervisor</h3>
+            <ul>
+              <li>Installs and verifies the OpenClaw CLI</li>
+              <li>Auto-starts and monitors local gateway</li>
+              <li>Reaps foreground child processes on stop and exit</li>
+              <li>Stays accessible from the native system tray</li>
+            </ul>
+          </div>
+          <div class="card">
+            <div class="card-num">02 / Interface</div>
+            <h3>Embedded Dashboard</h3>
+            <ul>
+              <li>Embeds web dashboard with token auth</li>
+              <li>Streams stdout and stderr logs in real time</li>
+              <li>Runs one-click built-in environment diagnostics</li>
+              <li>Clean monochrome React + TypeScript chrome</li>
+            </ul>
+          </div>
+          <div class="card">
+            <div class="card-num">03 / Hardening</div>
+            <h3>Hardened Toolchain</h3>
+            <ul>
+              <li>Audited Cargo.lock security dependencies</li>
+              <li>Automated CodeQL and dual-OS CI checks</li>
+              <li>Strict loopback validation, 0600 logs, token redaction</li>
+              <li>MIT open-source desktop distribution</li>
+            </ul>
+          </div>
         </div>
-        <div class="card">
-          <div class="kicker" style="color:#0F766E">03 SECURITY</div>
-          <h3>Hardened Toolchain</h3>
-          <ul><li>Updated Cargo.lock security dependencies</li><li>Automated CodeQL and CI verification</li><li>Strict loopback URL validation, symlink-safe 0600 logs &amp; token redaction</li><li>MIT open-source desktop distribution</li></ul>
-        </div></section>
-    <img class="poster" src="./assets/brand/poster.png" alt="OpenClaw Desktop architecture overview">
-    <footer class="footer">
-      <span>MIT License · muhib-karim/openclaw-desktop</span>
-      <span><a href="https://github.com/muhib-karim/openclaw-desktop">Source</a> · <a href="https://github.com/muhib-karim/openclaw-desktop/issues">Issues</a></span>
-    <div style="width:100%;display:flex;justify-content:center;margin-top:10px"><a href="https://buymeacoffee.com/muhib.karim" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;gap:8px;background:#FFDD00;color:#0B1320;font-weight:700;padding:8px 14px;border-radius:8px;text-decoration:none;font-size:13px;line-height:1.2;border:1px solid #E5C100"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 8h1a4 4 0 0 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><line x1="6" y1="2" x2="6" y2="4"/><line x1="10" y1="2" x2="10" y2="4"/><line x1="14" y1="2" x2="14" y2="4"/></svg><span>Buy Me a Coffee</span></a></div>
-<!-- REPO_BADGES_BAR:START -->
-<div class="repo-badges-bar" style="display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:8px;margin:14px auto 8px;width:100%">
-  <a href="https://github.com/muhib-karim/openclaw-desktop/releases" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/github/downloads/muhib-karim/openclaw-desktop/total?style=for-the-badge&color=22C55E&label=Total%20Downloads" alt="Total Downloads" style="height:26px"></a>
-  <a href="https://github.com/muhib-karim/openclaw-desktop/releases/latest" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/github/v/release/muhib-karim/openclaw-desktop?style=for-the-badge&color=F6B13E&label=Release" alt="Latest Release" style="height:26px"></a>
-  <a href="https://github.com/muhib-karim/openclaw-desktop/stargazers" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/github/stars/muhib-karim/openclaw-desktop?style=for-the-badge&color=FBBF24&label=Stars" alt="GitHub Stars" style="height:26px"></a>
-  <a href="https://github.com/muhib-karim/openclaw-desktop/network/members" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/github/forks/muhib-karim/openclaw-desktop?style=for-the-badge&color=38BDF8&label=Forks" alt="GitHub Forks" style="height:26px"></a>
-  <a href="https://github.com/muhib-karim/openclaw-desktop/blob/master/LICENSE" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/github/license/muhib-karim/openclaw-desktop?style=for-the-badge&color=A78BFA&label=License" alt="License" style="height:26px"></a>
-  <a href="https://buymeacoffee.com/muhib.karim" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=071222&labelColor=0B192E" alt="Buy Me a Coffee" style="height:26px"></a>
-</div>
-<!-- REPO_BADGES_BAR:END -->
-</footer>
-  </div>
+      </div>
+    </section>
+
+    <section id="overview">
+      <div class="wrap">
+        <div class="section-kicker">System Architecture</div>
+        <h2>Topology Overview</h2>
+        <div class="poster-wrap">
+          <img class="poster" src="./assets/brand/poster.png" alt="OpenClaw Desktop architecture overview" loading="lazy">
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap footer-inner">
+      <div>
+        <strong>OpenClaw Desktop</strong> · MIT License ·
+        Built by <a href="https://muhibkarim.me/" target="_blank" rel="noopener">Muhib Karim</a>
+      </div>
+      <div class="footer-links">
+        <a href="https://muhibkarim.me/" target="_blank" rel="noopener">muhibkarim.me</a>
+        <a href="https://github.com/muhib-karim/openclaw-desktop" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/muhib-karim/openclaw-desktop/issues" target="_blank" rel="noopener">Issues</a>
+        <a href="https://buymeacoffee.com/muhib.karim" target="_blank" rel="noopener noreferrer">Buy Me a Coffee</a>
+      </div>
+    </div>
+  </footer>
 </body>
 </html>

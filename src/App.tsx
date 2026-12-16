@@ -34,6 +34,60 @@ const START_TIMEOUT_MS = 30_000;
 const START_TIMEOUT_MESSAGE =
   "The gateway did not start listening on port 18789 within 30 seconds. Open Logs to see why.";
 
+function BrandMark({ size = 20 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+    >
+      <rect x="2" y="2" width="20" height="20" rx="5" stroke="#333845" strokeWidth="1.5" fill="#14161B" />
+      <path d="M7.5 8.5L11.5 12L7.5 15.5" stroke="#E54D2E" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12.5 15.5H16.5" stroke="#F4F5F7" strokeWidth="1.75" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function CloseIcon() {
+  return (
+    <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M18 6 6 18M6 6l12 12" />
+    </svg>
+  );
+}
+
+function TerminalIcon() {
+  return (
+    <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="4 17 10 11 4 5" />
+      <line x1="12" y1="19" x2="20" y2="19" />
+    </svg>
+  );
+}
+
+function RefreshIcon() {
+  return (
+    <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+      <path d="M16 16h5v5" />
+    </svg>
+  );
+}
+
+function ExternalLinkIcon() {
+  return (
+    <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M15 3h6v6" />
+      <path d="M10 14 21 3" />
+      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+    </svg>
+  );
+}
+
 /** Diagnostics are best-effort: a failure hides the row instead of breaking the log panel. */
 async function loadDiagnostics(): Promise<GatewayDiagnostics | null> {
   try {
@@ -71,7 +125,10 @@ const LogPanel = memo(function LogPanel({
   return (
     <div className="log-panel">
       <div className="log-header">
-        <span>📋 Gateway Logs</span>
+        <span className="log-title">
+          <TerminalIcon />
+          <span>Gateway Logs</span>
+        </span>
         <div className="log-actions">
           <button className="log-tool-btn" onClick={onRefreshDiagnostics} title="Refresh diagnostics">
             Refresh
@@ -79,8 +136,8 @@ const LogPanel = memo(function LogPanel({
           <button className="log-tool-btn" onClick={onRunDoctor} disabled={runningDoctor} title="Run openclaw doctor">
             {runningDoctor ? "Running..." : "Run Doctor"}
           </button>
-          <button className="log-close-btn" onClick={onClose} title="Close logs">
-            ✕
+          <button className="log-close-btn" onClick={onClose} title="Close logs" aria-label="Close logs">
+            <CloseIcon />
           </button>
         </div>
       </div>
@@ -374,16 +431,23 @@ function App() {
     () => getGatewayState(status?.running, startingGateway),
     [status?.running, startingGateway],
   );
+  const statusText = useMemo(
+    () => gatewayStatusLabel(gatewayState).replace(/^[🟢🟡🔴]\s*/u, ""),
+    [gatewayState],
+  );
 
   // Loading screen
   if (page === "loading") {
     return (
       <main className="container loading">
-        <div className="logo-container">
-          <span className="logo-emoji">🦞</span>
+        <div className="brand-tile">
+          <BrandMark size={32} />
         </div>
         <h1>OpenClaw Desktop</h1>
-        <p className="loading-text">Checking installation...</p>
+        <div className="loading-row">
+          <span className="spinner-ring" aria-hidden="true" />
+          <p className="loading-text">Checking installation...</p>
+        </div>
       </main>
     );
   }
@@ -392,8 +456,8 @@ function App() {
   if (page === "error") {
     return (
       <main className="container loading">
-        <div className="logo-container">
-          <span className="logo-emoji">🦞</span>
+        <div className="brand-tile">
+          <BrandMark size={32} />
         </div>
         <h1>OpenClaw Desktop</h1>
         <p className="error" role="alert">
@@ -410,19 +474,19 @@ function App() {
   if (page === "setup") {
     return (
       <main className="container setup">
-        <div className="logo-container">
-          <span className="logo-emoji">🦞</span>
+        <div className="brand-tile">
+          <BrandMark size={32} />
         </div>
         <h1>Welcome to OpenClaw Desktop</h1>
-        <p className="subtitle">Your AI assistant, now with a beautiful UI</p>
+        <p className="subtitle">Local supervisor for the OpenClaw CLI, gateway, and logs</p>
 
         <div className="setup-card">
-          <h2>🚀 Quick Setup</h2>
+          <h2>Quick Setup</h2>
           <p>OpenClaw needs to be installed on your system. This will:</p>
           <ul>
             <li>Install OpenClaw via npm (requires Node.js)</li>
             <li>Set up the gateway service</li>
-            <li>Get you ready to use your AI assistant</li>
+            <li>Prepare your local supervisor environment</li>
           </ul>
 
           {error && (
@@ -441,7 +505,7 @@ function App() {
         </div>
 
         <footer className="setup-footer">
-          <p className="credits">Made with ❤️ by Muhib Karim</p>
+          <p className="credits">Built by Muhib Karim</p>
         </footer>
       </main>
     );
@@ -451,10 +515,9 @@ function App() {
   // The React UI is only shown while gateway is stopped or starting
   return (
     <main className="container dashboard">
-      {/* Header Bar (visible until dashboard takes over) */}
       <header className="status-bar">
         <div className="status-left">
-          <span className="logo-small">🦞</span>
+          <BrandMark size={20} />
           <span className="app-title">OpenClaw Desktop</span>
           {diagnostics?.openclaw_version && (
             <span className="version-badge">v{diagnostics.openclaw_version}</span>
@@ -463,7 +526,8 @@ function App() {
 
         <div className="status-center">
           <span className={`status-indicator ${gatewayState}`}>
-            {gatewayStatusLabel(gatewayState)}
+            <span className="status-dot" aria-hidden="true" />
+            <span>{statusText}</span>
           </span>
         </div>
 
@@ -483,14 +547,16 @@ function App() {
                 onClick={() => void handleRestartGateway()}
                 title="Restart Gateway"
               >
-                🔄 Restart
+                <RefreshIcon />
+                <span>Restart</span>
               </button>
               <button
                 className="control-btn icon-btn"
                 onClick={() => void openInBrowser()}
                 title="Open in Browser"
+                aria-label="Open in Browser"
               >
-                🔗
+                <ExternalLinkIcon />
               </button>
             </>
           )}
@@ -499,7 +565,8 @@ function App() {
             onClick={toggleLogs}
             title={showLogs ? "Hide Logs" : "Show Logs"}
           >
-            📋 {showLogs ? "Hide Logs" : "Logs"}
+            <TerminalIcon />
+            <span>{showLogs ? "Hide Logs" : "Logs"}</span>
           </button>
         </div>
       </header>
@@ -507,8 +574,8 @@ function App() {
       {error && (
         <div className="error-banner" role="alert">
           <span>{error}</span>
-          <button className="error-dismiss" onClick={dismissError} title="Dismiss">
-            ✕
+          <button className="error-dismiss" onClick={dismissError} title="Dismiss" aria-label="Dismiss">
+            <CloseIcon />
           </button>
         </div>
       )}
@@ -516,9 +583,11 @@ function App() {
       {/* Gateway Offline / Starting view */}
       {!status?.running && (
         <div className="gateway-offline">
-          <span className="offline-emoji">🦞</span>
+          <div className="brand-tile">
+            <BrandMark size={30} />
+          </div>
           <h2>{startingGateway ? "Starting Gateway..." : "Gateway is not running"}</h2>
-          <p>{startingGateway ? "Please wait, this may take a few seconds..." : "Click \"Start\" to launch the OpenClaw gateway"}</p>
+          <p>{startingGateway ? "Waiting for loopback port 18789 to accept connections..." : "Start the local gateway daemon to launch the embedded dashboard."}</p>
           {!startingGateway && (
             <button className="primary-btn" onClick={() => void handleStartGateway()}>
               ▶ Start Gateway
@@ -530,8 +599,13 @@ function App() {
       {/* When running, show a brief "navigating..." message before dashboard takes over */}
       {status?.running && !navigatedToDashboard && (
         <div className="gateway-offline">
-          <span className="loading-spinner">🦞</span>
-          <p className="loading-text">Loading Dashboard...</p>
+          <div className="brand-tile">
+            <BrandMark size={30} />
+          </div>
+          <div className="loading-row">
+            <span className="spinner-ring" aria-hidden="true" />
+            <p className="loading-text">Loading Dashboard...</p>
+          </div>
         </div>
       )}
 
